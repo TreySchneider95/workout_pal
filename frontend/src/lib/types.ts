@@ -53,7 +53,12 @@ export interface PlanPreview {
   errors: string[];
   warnings: string[];
   workouts: PlanDiffWorkout[];
+  new_equipment: { name: string; details: string; notes: string | null }[];
+  new_exercises: { name: string; details: string; used_in: string[] }[];
 }
+
+/** What the AI prompt is for: changing the plan, or putting new equipment to use. */
+export type AssistantKind = "plan" | "equipment";
 
 export interface PlanRevision {
   id: number;

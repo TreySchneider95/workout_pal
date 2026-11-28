@@ -20,30 +20,42 @@ OnDate = Annotated[date | None, Query(alias="date", description="The device's lo
 
 
 def _preview(db: DB, profile: Profile, text: str) -> tuple[schemas.PlanPreview, plan_exchange.ValidatedPlan | None]:
+    """Check a pasted answer. Its new equipment and exercises are left in the session: commit them
+    with apply_plan, or roll back."""
     current_weeks = get_app_settings(db, profile.id).plan_weeks
     try:
         doc = plan_exchange.read_document(text)
     except plan_exchange.DocumentError as exc:
         return schemas.PlanPreview(ok=False, summary=None, plan_weeks=None, previous_plan_weeks=current_weeks,
                                    errors=exc.errors, warnings=[], workouts=[]), None
-    plan = plan_exchange.validate_document(db, doc)
-    workouts = []
+    current = plan_exchange.export_plan(db, profile.id)
+    plan = plan_exchange.validate_document(db, doc, allow_empty=not current["workouts"])
+    workouts, new_equipment, new_exercises = [], [], []
     if plan.ok:
-        proposed = plan_exchange.plan_to_document(plan)
-        workouts = plan_exchange.diff_plans(plan_exchange.export_plan(db, profile.id), proposed)
+        workouts = plan_exchange.diff_plans(current, plan_exchange.plan_to_document(plan))
+        new_equipment, new_exercises = plan_exchange.describe_additions(plan)
     return schemas.PlanPreview(ok=plan.ok, summary=plan.summary, plan_weeks=plan.plan_weeks,
                                previous_plan_weeks=current_weeks, errors=plan.errors,
-                               warnings=plan.warnings, workouts=workouts), plan
+                               warnings=plan.warnings, workouts=workouts,
+                               new_equipment=new_equipment, new_exercises=new_exercises), plan
 
 
-def _email_body(profile: Profile, request: str) -> str:
+def _build_prompt(db: DB, profile: Profile, body: schemas.PromptRequest, on_date: date | None) -> str:
+    build = plan_exchange.build_equipment_prompt if body.kind == "equipment" else plan_exchange.build_prompt
+    return build(db, profile, body.request, on_date)
+
+
+def _email_body(profile: Profile, body: schemas.PromptRequest) -> str:
     app_url = get_settings().app_url
-    back = f"{app_url.rstrip('/')}/schedule/assistant" if app_url else "Workout Pal → Plan → Change with AI"
+    page, menu = (("equipment", "New equipment") if body.kind == "equipment" else ("assistant", "Change with AI"))
+    back = f"{app_url.rstrip('/')}/schedule/{page}" if app_url else f"Workout Pal → Plan → {menu}"
+    about = ("putting your new equipment to use. You described it as"
+             if body.kind == "equipment" else "changing your workout plan. You asked for")
     return f"""Hi {profile.name},
 
-Here's the prompt for changing your workout plan. You asked for:
+Here's the prompt for {about}:
 
-    {request.strip()}
+    {body.request.strip()}
 
 1. Open the attached workout-pal-prompt.txt, copy all of it and paste it into ChatGPT,
    Claude or Gemini.
@@ -66,7 +78,7 @@ def assistant_status(profile: CurrentProfile) -> schemas.AssistantStatus:
 
 @router.post("/prompt", response_model=schemas.PromptOut)
 def create_prompt(body: schemas.PromptRequest, db: DB, profile: CurrentProfile, on_date: OnDate = None) -> schemas.PromptOut:
-    prompt = plan_exchange.build_prompt(db, profile, body.request, on_date)
+    prompt = _build_prompt(db, profile, body, on_date)
     db.commit()  # settings row may have been created
     return schemas.PromptOut(prompt=prompt)
 
@@ -75,10 +87,11 @@ def create_prompt(body: schemas.PromptRequest, db: DB, profile: CurrentProfile, 
 def email_prompt(body: schemas.PromptRequest, db: DB, profile: CurrentProfile, on_date: OnDate = None) -> schemas.EmailSent:
     if not profile.email:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Add an email address for {profile.name} in Settings")
-    prompt = plan_exchange.build_prompt(db, profile, body.request, on_date)
+    prompt = _build_prompt(db, profile, body, on_date)
     db.commit()
+    subject = "Your Workout Pal equipment prompt" if body.kind == "equipment" else "Your Workout Pal plan prompt"
     try:
-        send_email(profile.email, "Your Workout Pal plan prompt", _email_body(profile, body.request) + prompt,
+        send_email(profile.email, subject, _email_body(profile, body) + prompt,
                    [("workout-pal-prompt.txt", prompt)])
     except EmailError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
@@ -93,7 +106,9 @@ def export_plan(db: DB, profile: CurrentProfile) -> dict:
 
 @router.post("/preview", response_model=schemas.PlanPreview)
 def preview(body: schemas.PlanDocumentIn, db: DB, profile: CurrentProfile) -> schemas.PlanPreview:
-    return _preview(db, profile, body.document)[0]
+    result = _preview(db, profile, body.document)[0]
+    db.rollback()  # a preview never adds equipment or exercises
+    return result
 
 
 @router.post("/apply", response_model=schemas.PlanRevisionOut)

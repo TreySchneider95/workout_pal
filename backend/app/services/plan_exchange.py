@@ -11,6 +11,10 @@ The flow:
 3. ``apply_plan`` replaces the profile's plan with the document and records a
    ``PlanRevision`` so the change can be undone (undo applies the previous plan).
 
+``build_equipment_prompt`` is the same flow for new equipment: the document may also list
+``new_equipment`` and ``new_exercises`` (referred to as NEW1, NEW2... in the workouts), which are
+added to the shared library when it is applied. Undo leaves those additions in the library.
+
 A plan document is the complete plan: workouts left out of it are removed.
 Recorded sessions are never touched; they hold their own snapshots.
 
@@ -46,6 +50,7 @@ from app.models import (
     utcnow,
 )
 from app.services import progression
+from app.services.library import next_custom_id, unique_slug
 from app.services.plan import (
     MAX_PLAN_WEEKS,
     WEEKDAYS,
@@ -69,7 +74,7 @@ LOAD_TYPE_TEXT = {
     LoadType.per_dumbbell: "lb per dumbbell (two dumbbells)",
     LoadType.single_dumbbell: "lb, one dumbbell",
     LoadType.plates_loaded: "lb of plates on the cable stack",
-    LoadType.added_plates: "lb of plates added to the Smith bar (bar not included)",
+    LoadType.added_plates: "lb of plates added to the bar (bar not included)",
     LoadType.bodyweight: "bodyweight (weight = optional added lb, usually 0)",
     LoadType.none: "no weight (use null)",
 }
@@ -139,13 +144,77 @@ class DocWorkout(BaseModel):
         return _parse_weeks(value)
 
 
+EQUIPMENT_TYPES = {
+    "dumbbell": "free weights used in pairs or singly, in fixed weights",
+    "kettlebell": "kettlebells, in fixed weights",
+    "barbell": "a barbell (and plates)",
+    "cable": "a cable station or pulley with plates on a stack",
+    "smith_machine": "a Smith machine",
+    "machine": "any other weight machine (leg press, leg extension...)",
+    "bench": "a bench (no weight of its own)",
+    "rack": "a rack, stand or frame (no weight of its own)",
+    "band": "resistance bands (no weight in lb)",
+    "bodyweight": "bodyweight stations: pull-up bar, dip bars, rings, ab wheel...",
+    "cardio": "cardio machines: rower, bike, treadmill...",
+    "attachment": "a handle, bar, rope, strap or other add-on for another piece of equipment",
+    "other": "anything else",
+}
+
+
+class DocNewEquipment(BaseModel):
+    """Something new in the gym, added to the shared equipment list."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    name: str = Field(min_length=1, max_length=100)
+    equipment_type: str = Field("other", max_length=30)
+    attaches_to: str | None = Field(None, max_length=100)
+    available_weights: list[Annotated[float, Field(ge=0, le=1000)]] | None = Field(None, max_length=100)
+    weight_increment: float | None = Field(None, gt=0, le=100)
+    notes: str | None = Field(None, max_length=1000)
+
+
+class DocNewExercise(BaseModel):
+    """A new library exercise. Workouts refer to it by its temporary ``id`` (NEW1, NEW2...)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(min_length=1, max_length=20)
+    name: str = Field(min_length=1, max_length=200)
+    primary_muscle_group: str | None = Field(None, max_length=50)
+    secondary_muscles: list[Annotated[str, Field(max_length=50)]] = Field(default_factory=list, max_length=10)
+    equipment: str | None = Field(None, max_length=100)
+    equipment_detail: str | None = Field(None, max_length=200)
+    attachment: str | None = Field(None, max_length=200)
+    tracking_type: TrackingType = TrackingType.strength
+    load_type: LoadType = LoadType.none
+    pulley_ratio: str | None = Field(None, pattern=r"^\d+:\d+$")
+    unilateral: bool = False
+    notes: str | None = Field(None, max_length=1000)
+
+    @field_validator("secondary_muscles", mode="before")
+    @classmethod
+    def _split(cls, value: object) -> object:
+        if isinstance(value, str):
+            return [m.strip() for m in re.split(r"[;,]", value) if m.strip()]
+        return [] if value is None else value
+
+
 class PlanDocument(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     format: str | None = None
     summary: str | None = Field(None, max_length=4000)
     plan_weeks: int | None = Field(None, ge=1, le=MAX_PLAN_WEEKS)
+    # Optional additions to the shared library, made when the plan is applied.
+    new_equipment: list[DocNewEquipment] = Field(default_factory=list, max_length=20)
+    new_exercises: list[DocNewExercise] = Field(default_factory=list, max_length=60)
     workouts: list[DocWorkout] = Field(max_length=7 * MAX_PLAN_WEEKS)
+
+    @field_validator("new_equipment", "new_exercises", mode="before")
+    @classmethod
+    def _none_is_empty(cls, value: object) -> object:
+        return [] if value is None else value
 
 
 # --------------------------------------------------------------------------- export
@@ -206,16 +275,27 @@ def _fmt(value: float | None) -> str:
     return "-" if value is None else f"{value:g}"
 
 
+_PLATE_LOADED = {"cable", "smith_machine", "barbell", "machine"}
+_NO_WEIGHT_TYPES = {"bench", "rack", "band", "attachment", "cardio"}
+
+
 def _equipment_lines(db: Session) -> list[str]:
     lines = []
     for eq in db.scalars(select(Equipment).order_by(Equipment.name)):
-        if eq.equipment_type == "dumbbell":
-            weights = ", ".join(_fmt(w) for w in progression.weight_options(eq) or [])
-            lines.append(f"- {eq.name}: pairs of {weights} lb (only these weights exist)")
-        elif eq.equipment_type in ("cable", "smith_machine"):
-            lines.append(f"- {eq.name}: plates in {_fmt(eq.weight_increment or 5)} lb steps")
+        weights = ", ".join(_fmt(w) for w in progression.weight_options(eq) or [])
+        if eq.equipment_type == "dumbbell" and weights:
+            line = f"- {eq.name}: pairs of {weights} lb (only these weights exist)"
+        elif weights:
+            line = f"- {eq.name}: {weights} lb (only these weights exist)"
+        elif eq.equipment_type in _PLATE_LOADED:
+            line = f"- {eq.name}: plates in {_fmt(eq.weight_increment or 5)} lb steps"
+        elif eq.weight_increment and eq.equipment_type not in _NO_WEIGHT_TYPES | {"bodyweight"}:
+            line = f"- {eq.name}: adjustable in {_fmt(eq.weight_increment)} lb steps"
         else:
-            lines.append(f"- {eq.name}")
+            line = f"- {eq.name}"
+        if eq.equipment_type == "attachment" and eq.notes:
+            line += f" ({eq.notes})"
+        lines.append(line)
     return lines
 
 
@@ -288,10 +368,25 @@ def _example_document() -> str:
     }, indent=2, ensure_ascii=False)
 
 
-def build_prompt(db: Session, profile: Profile, request: str, today: date | None = None) -> str:
-    today = today or date.today()
+@dataclass
+class _PromptContext:
+    """What every plan prompt says about the person and their plan."""
+
+    profile: Profile
+    plan: dict
+    plan_kind: str
+    week: int | None
+    ramp: int
+    recent_count: int
+    recent: list[str]
+
+    @property
+    def has_plan(self) -> bool:
+        return bool(self.plan["workouts"])
+
+
+def _prompt_context(db: Session, profile: Profile, today: date) -> _PromptContext:
     settings = get_app_settings(db, profile.id)
-    week = program_week(settings, today)
     plan = export_plan(db, profile.id)
     plan_ids = [e["exercise_id"] for w in plan["workouts"] for e in w["exercises"]]
     recent_count = db.scalar(
@@ -301,13 +396,6 @@ def build_prompt(db: Session, profile: Profile, request: str, today: date | None
             WorkoutSession.performed_on >= today - timedelta(weeks=4),
         )
     ) or 0
-    recent = _recent_lines(db, profile.id, plan_ids)
-
-    if plan["workouts"]:
-        plan_intro = "Their current plan, in the exact format you will send back:"
-    else:
-        plan_intro = ("They have no plan yet, so build one from scratch. "
-                      "This is the (empty) document you will fill in:")
     if not plan["workouts"]:
         plan_kind = "none yet"
     elif settings.plan_weeks == 1:
@@ -315,8 +403,116 @@ def build_prompt(db: Session, profile: Profile, request: str, today: date | None
     else:
         plan_kind = (f"a {settings.plan_weeks}-week plan; this is week {plan_week(settings, today)} of "
                      f"{settings.plan_weeks} (after week {settings.plan_weeks} it starts again at week 1)")
-    ramp = settings.ramp_weeks
-    ramp_note = f" (the first {ramp} weeks use the lighter \"sets_first_weeks\" count)" if ramp else ""
+    return _PromptContext(profile=profile, plan=plan, plan_kind=plan_kind, week=program_week(settings, today),
+                          ramp=settings.ramp_weeks, recent_count=recent_count,
+                          recent=_recent_lines(db, profile.id, plan_ids))
+
+
+def _about_section(db: Session, ctx: _PromptContext) -> str:
+    ramp_note = f" (the first {ctx.ramp} weeks use the lighter \"sets_first_weeks\" count)" if ctx.ramp else ""
+    return f"""# About {ctx.profile.name}
+
+- Current plan: {ctx.plan_kind}
+- Program week: {ctx.week if ctx.week is not None else "not started yet"}{ramp_note}
+- Workouts completed in the last 4 weeks: {ctx.recent_count}
+- All weights are in pounds (lb).
+
+# Equipment in the gym
+
+""" + "\n".join(_equipment_lines(db))
+
+
+def _context_sections(ctx: _PromptContext, plan_intro: str) -> list[str]:
+    sections = [
+        f"""# Current plan
+
+{plan_intro}
+
+```json
+{json.dumps(ctx.plan, indent=2, ensure_ascii=False)}
+```"""
+    ]
+    if ctx.recent:
+        sections.append("# Most recent performance of the exercises in the plan\n\n"
+                        "Use this to choose realistic weights.\n\n" + "\n".join(ctx.recent))
+    return sections
+
+
+def _library_section(db: Session, *, additions: bool) -> str:
+    only = ("These are the exercises that already exist. Use their exact IDs; add an exercise only\n"
+            "when nothing here is the same movement with the same equipment."
+            if additions else "These are the ONLY exercises available. Use their exact IDs.")
+    return (f"# Exercise library\n\n{only}\n"
+            "Columns: ID | name | equipment | how the weight is measured [notes]"
+            + "\n".join(_library_lines(db)))
+
+
+def _additions_example() -> str:
+    return json.dumps({
+        "new_equipment": [
+            {"name": "Tricep rope", "equipment_type": "attachment", "attaches_to": "Cable station",
+             "available_weights": None, "weight_increment": None,
+             "notes": "Double-ended nylon rope with rubber stoppers."},
+        ],
+        "new_exercises": [
+            {"id": "NEW1", "name": "Cable rope tricep pushdown", "primary_muscle_group": "Triceps",
+             "secondary_muscles": [], "equipment": "Cable station",
+             "equipment_detail": "Cable station + tricep rope (high pulley)", "attachment": "Tricep rope",
+             "tracking_type": "strength", "load_type": "plates_loaded", "pulley_ratio": "2:1",
+             "unilateral": False, "notes": "Spread the rope ends apart at the bottom."},
+        ],
+    }, indent=2, ensure_ascii=False)
+
+
+def _additions_rules() -> str:
+    types = "\n".join(f'  - "{key}": {text}' for key, text in EQUIPMENT_TYPES.items())
+    return f"""
+Adding equipment and exercises: put these two lists at the top level of the same document, next
+to "workouts" (everything else stays as described above):
+
+```json
+{_additions_example()}
+```
+
+- "new_equipment": what to add to the gym's equipment list. Leave it out (or use []) for
+  equipment that is already listed under "Equipment in the gym".
+  - "name": short and plain, e.g. "Tricep rope" or "Adjustable kettlebell".
+  - "equipment_type": one of
+{types}
+  - "attaches_to": for an attachment, the name of the equipment it goes on (from the list, or
+    one you are adding); otherwise null.
+  - "available_weights": the exact weights in lb when it only comes in fixed weights
+    (e.g. [10, 15, 20, 25] for kettlebells); otherwise null.
+  - "weight_increment": the smallest jump in lb when the weight is adjustable or plate-loaded;
+    otherwise null.
+  - "notes": one short sentence on what it is and what it looks like (no brand names needed).
+- "new_exercises": exercises to add to the library. Only add one when the library has no exercise
+  that is the same movement with the same equipment.
+  - "id": a temporary ID: "NEW1", "NEW2"... Workouts use it as their "exercise_id"; the app gives
+    the exercise its real ID.
+  - "name": clear and specific, including the equipment or attachment where it matters
+    (e.g. "Cable rope tricep pushdown", not "Pushdown"). It must not match a library name.
+  - "primary_muscle_group": use the group names the library uses (e.g. "Chest", "Back",
+    "Quadriceps", "Core"). "secondary_muscles": a list, or [].
+  - "equipment": the name of the equipment that holds the weight, exactly as it is listed under
+    "Equipment in the gym" or in "new_equipment". For an attachment this is the machine it goes on
+    (e.g. the cable station), and "attachment" names the attachment. Use "Bodyweight" or null
+    when there is no equipment.
+  - "equipment_detail": everything the exercise needs, in words, e.g. "Dumbbells + adjustable bench".
+  - "tracking_type": "strength" (weight x reps), "bodyweight" (reps), "timed" (holds, in seconds)
+    or "cardio" (minutes).
+  - "load_type": how the weight is recorded: "per_dumbbell" (two free weights; the weight is ONE
+    of them), "single_dumbbell" (one dumbbell or kettlebell), "plates_loaded" (plates on a cable
+    stack), "added_plates" (plates added to a bar; the bar itself not included), "bodyweight"
+    (optional added weight) or "none" (no weight: bands, cardio, stretches).
+  - "pulley_ratio": for cable exercises, the same ratio as the library's other exercises on that
+    cable station (e.g. "2:1"); otherwise null.
+  - "unilateral": true when it is done one side at a time (each side is tracked separately).
+  - "notes": a short description of how to do it, or null."""
+
+
+def _format_section(ctx: _PromptContext, *, additions: bool) -> str:
+    ramp = ctx.ramp
     first_weeks_rule = (
         f'"sets_first_weeks": sets for their first {ramp} program weeks (counted from when they\n'
         '  started training, not from the start of the plan), or null to use "sets". In a multi-week\n'
@@ -324,9 +520,72 @@ def build_prompt(db: Session, profile: Profile, request: str, today: date | None
         if ramp else '"sets_first_weeks": not used right now (their ramp-in is off). Keep the value\n'
         '  an exercise already has, and use null for new exercises.'
     )
+    exercise_id_rule = (
+        '- "exercise_id" must come from the exercise library above, or be the "id" of one of your\n'
+        '  "new_exercises". Also give "exercise_name" so mistakes can be caught. Exercises are done in\n'
+        '  the order listed.'
+        if additions else
+        '- "exercise_id" must come from the exercise library above. Also give "exercise_name" so\n'
+        '  mistakes can be caught. Exercises are done in the order listed.'
+    )
+    if additions and not ctx.has_plan:
+        send_back = ('Reply with one ```json code block. They have no plan yet, so "workouts" stays [] and\n'
+                     'the document only adds the equipment and exercises.')
+    else:
+        send_back = ('Reply with one ```json code block containing the COMPLETE plan: every workout in every week,\n'
+                     'including the ones you didn\'t change. Any workout left out is deleted from the app.')
+    return f"""# The plan document to send back
 
-    sections = [
-        f"""You are a knowledgeable, safety-minded strength coach helping {profile.name} change their
+{send_back} This example
+is a 4-week plan; a weekly plan looks the same with "plan_weeks": 1 and "weeks": null.
+
+```json
+{_example_document()}
+```
+
+Rules:
+- "format": always "{FORMAT}".
+- "summary": one or two plain sentences describing the change (shown in the app's history).
+- "plan_weeks": 1 for the same workouts every week, or 2-{MAX_PLAN_WEEKS} for a multi-week program.
+  After the last week the plan starts again at week 1.
+- "workouts": "name" must be unique, so a workout that changes between weeks needs one entry per
+  version, each with its own name (e.g. "Upper A · Weeks 1-3" and "Upper A · Deload"). "day" is
+  Monday to Sunday, or null for a workout that isn't scheduled.
+- "weeks": the plan weeks the workout runs in, e.g. [1, 2, 3] or [4]; null means every week (always
+  use null in a weekly plan). A workout that is identical in several weeks is listed once with all
+  of those weeks. A day can hold different workouts in different weeks, but never two workouts in
+  the same week. Make sure every week has the workouts it should have.
+{exercise_id_rule}
+- "sets": working sets (1-20){f" from program week {ramp + 1} on" if ramp else ""}.
+- {first_weeks_rule}
+- "reps_or_duration": reps like "8-10" or "12", per side like "10/side", holds like "30-45 sec",
+  cardio like "20-30 min". Exercises marked "cardio: minutes" need minutes and those marked
+  "timed: seconds" need seconds.
+- "weight": the starting weight in the exercise's convention from the library (for example lb
+  PER dumbbell, or lb of plates on a cable stack). Dumbbell weights must be ones that exist.
+  Use null for cardio. Bodyweight exercises use 0 unless extra weight is added.
+  The app uses this weight the next time they do the exercise. After that it prefills what they
+  actually lifted and suggests the next weight up once they reach the top of the rep range (or a
+  lighter one if they fall well short), so weights you give for later weeks won't override what
+  they lift. Drive week-to-week progression with sets and rep ranges (e.g. 3 x 10-12, then
+  4 x 8-10, then 4 x 6-8) and make deload weeks easier with fewer sets, not a lower weight
+  (the app would prefill their usual weight anyway). Give each version of an exercise the same weight.
+- "rest_seconds": rest between sets (0-900).
+- "notes": optional short coaching cue, or null.
+- "skipped": true keeps an exercise in the plan but leaves it out of workouts for now
+  (keep existing values; use false for anything new).""" + (_additions_rules() if additions else "")
+
+
+def build_prompt(db: Session, profile: Profile, request: str, today: date | None = None) -> str:
+    """A prompt for changing the plan in any way the person asks."""
+    ctx = _prompt_context(db, profile, today or date.today())
+    if ctx.has_plan:
+        plan_intro = "Their current plan, in the exact format you will send back:"
+    else:
+        plan_intro = ("They have no plan yet, so build one from scratch. "
+                      "This is the (empty) document you will fill in:")
+
+    intro = f"""You are a knowledgeable, safety-minded strength coach helping {profile.name} change their
 home-gym workout plan. They are not an expert, so explain your choices in plain language.
 Their app (Workout Pal) will import the plan document you produce.
 
@@ -360,75 +619,75 @@ clearly serve them better, you may suggest it, but ask before switching.
    the format described at the end.
 3. Keep everything they didn't ask to change exactly as it is.
 
-# About {profile.name}
+"""
+    sections = [intro + _about_section(db, ctx), *_context_sections(ctx, plan_intro),
+                _library_section(db, additions=False), _format_section(ctx, additions=False)]
+    return "\n\n".join(sections) + "\n"
 
-- Current plan: {plan_kind}
-- Program week: {week if week is not None else "not started yet"}{ramp_note}
-- Workouts completed in the last 4 weeks: {recent_count}
-- All weights are in pounds (lb).
 
-# Equipment in the gym
+def build_equipment_prompt(db: Session, profile: Profile, description: str, today: date | None = None) -> str:
+    """A prompt for adding new equipment: the equipment, the exercises it makes possible, and a plan
+    that puts it to use, including in workouts they already have."""
+    ctx = _prompt_context(db, profile, today or date.today())
+    if ctx.has_plan:
+        plan_intro = "Their current plan, in the exact format you will send back:"
+        how = f"""1. Work out exactly what the new equipment is. If you can't tell from the description (for
+   example only a brand or model name, or the weights aren't clear), ask first and wait for the
+   answers. If it is already listed under "Equipment in the gym" (someone else in the household
+   may have added it), don't add it again; just use it.
+2. Add it to "new_equipment", and add the exercises it makes possible to "new_exercises". Check
+   the exercise library first: it may already have exercises for this equipment, so use those
+   instead of adding copies.
+3. Go through EVERY workout in the current plan, exercise by exercise. This is not only about
+   adding new exercises: where an existing exercise would be done better with the new equipment
+   (a better range of motion, a more comfortable or safer setup, a better grip, finer weight
+   jumps, more load or stability, or a movement they couldn't do properly before), update it:
+   switch it to the new exercise or change how it is done, and update its notes. When the new
+   equipment fills a gap in the plan (a muscle that gets too little work, missing variety), add
+   to the workouts that need it.
+4. Keep each workout about as long as it is now: when you add something, take something less
+   useful out. Keep the days, weeks and kind of plan as they are, leave exercises that don't
+   benefit from the new equipment unchanged, and keep the weight of an exercise that only gets a
+   new attachment or setup. For brand-new
+   exercises, choose a conservative starting weight from their recent performance on similar
+   exercises; they can go up from there.
+5. Then explain, in plain language: what you added, each change to their existing workouts and why
+   it is better, and the workouts you left alone. Then give the complete new plan as ONE ```json
+   code block in the format described at the end."""
+    else:
+        plan_intro = "They have no plan yet. This is their (empty) plan document:"
+        how = """1. Work out exactly what the new equipment is. If you can't tell from the description (for
+   example only a brand or model name, or the weights aren't clear), ask first and wait for the
+   answers. If it is already listed under "Equipment in the gym" (someone else in the household
+   may have added it), don't add it again.
+2. Add it to "new_equipment", and add the exercises it makes possible to "new_exercises". Check
+   the exercise library first: it may already have exercises for this equipment, so don't add
+   copies of those.
+3. They have no plan yet, so leave "workouts" as []. Briefly explain what you added and what it
+   is good for (they can build a plan with it later), then give the document as ONE ```json code
+   block in the format described at the end."""
 
-""" + "\n".join(_equipment_lines(db)),
-        f"""# Current plan
+    intro = f"""You are a knowledgeable, safety-minded strength coach helping {profile.name} make the most of
+new equipment in their home gym. They are not an expert, so explain your choices in plain language.
+Their app (Workout Pal) will import the document you produce: it adds the equipment and any new
+exercises to the app, and updates their workout plan.
 
-{plan_intro}
+# The new equipment
 
-```json
-{json.dumps(plan, indent=2, ensure_ascii=False)}
-```""",
-    ]
-    if recent:
-        sections.append("# Most recent performance of the exercises in the plan\n\n"
-                        "Use this to choose realistic weights.\n\n" + "\n".join(recent))
-    sections.append(
-        "# Exercise library\n\n"
-        "These are the ONLY exercises available. Use their exact IDs.\n"
-        "Columns: ID | name | equipment | how the weight is measured [notes]"
-        + "\n".join(_library_lines(db))
-    )
-    sections.append(f"""# The plan document to send back
+\"\"\"
+{description.strip()}
+\"\"\"
 
-Reply with one ```json code block containing the COMPLETE plan: every workout in every week,
-including the ones you didn't change. Any workout left out is deleted from the app. This example
-is a 4-week plan; a weekly plan looks the same with "plan_weeks": 1 and "weeks": null.
+This could be anything from a small attachment (a handle, rope, bar, strap or band) to a whole
+new piece of equipment (a bench, kettlebells, a rack, a machine, a cardio machine).
 
-```json
-{_example_document()}
-```
+# How to work
 
-Rules:
-- "format": always "{FORMAT}".
-- "summary": one or two plain sentences describing the change (shown in the app's history).
-- "plan_weeks": 1 for the same workouts every week, or 2-{MAX_PLAN_WEEKS} for a multi-week program.
-  After the last week the plan starts again at week 1.
-- "workouts": "name" must be unique, so a workout that changes between weeks needs one entry per
-  version, each with its own name (e.g. "Upper A · Weeks 1-3" and "Upper A · Deload"). "day" is
-  Monday to Sunday, or null for a workout that isn't scheduled.
-- "weeks": the plan weeks the workout runs in, e.g. [1, 2, 3] or [4]; null means every week (always
-  use null in a weekly plan). A workout that is identical in several weeks is listed once with all
-  of those weeks. A day can hold different workouts in different weeks, but never two workouts in
-  the same week. Make sure every week has the workouts it should have.
-- "exercise_id" must come from the exercise library above. Also give "exercise_name" so
-  mistakes can be caught. Exercises are done in the order listed.
-- "sets": working sets (1-20){f" from program week {ramp + 1} on" if ramp else ""}.
-- {first_weeks_rule}
-- "reps_or_duration": reps like "8-10" or "12", per side like "10/side", holds like "30-45 sec",
-  cardio like "20-30 min". Exercises marked "cardio: minutes" need minutes and those marked
-  "timed: seconds" need seconds.
-- "weight": the starting weight in the exercise's convention from the library (for example lb
-  PER dumbbell, or lb of plates on a cable stack). Dumbbell weights must be ones that exist.
-  Use null for cardio. Bodyweight exercises use 0 unless extra weight is added.
-  The app uses this weight the next time they do the exercise. After that it prefills what they
-  actually lifted and suggests the next weight up once they reach the top of the rep range (or a
-  lighter one if they fall well short), so weights you give for later weeks won't override what
-  they lift. Drive week-to-week progression with sets and rep ranges (e.g. 3 x 10-12, then
-  4 x 8-10, then 4 x 6-8) and make deload weeks easier with fewer sets, not a lower weight
-  (the app would prefill their usual weight anyway). Give each version of an exercise the same weight.
-- "rest_seconds": rest between sets (0-900).
-- "notes": optional short coaching cue, or null.
-- "skipped": true keeps an exercise in the plan but leaves it out of workouts for now
-  (keep existing values; use false for anything new).""")
+{how}
+
+"""
+    sections = [intro + _about_section(db, ctx), *_context_sections(ctx, plan_intro),
+                _library_section(db, additions=True), _format_section(ctx, additions=True)]
     return "\n\n".join(sections) + "\n"
 
 
@@ -498,6 +757,13 @@ def _describe_error(err: dict, data: dict) -> str:
             name = workout.get("name") if isinstance(workout, dict) else None
             parts.append(f"workout '{name}'" if name else f"workout #{idx + 1}")
             node, i = workout, i + 2
+        elif key in ("new_equipment", "new_exercises") and i + 1 < len(loc) and isinstance(loc[i + 1], int):
+            idx = loc[i + 1]
+            item = node[key][idx] if isinstance(node, dict) else {}
+            name = item.get("name") if isinstance(item, dict) else None
+            kind = "new equipment" if key == "new_equipment" else "new exercise"
+            parts.append(f"{kind} #{idx + 1}" + (f" ({name})" if name else ""))
+            node, i = item, i + 2
         elif key == "exercises" and i + 1 < len(loc) and isinstance(loc[i + 1], int):
             idx = loc[i + 1]
             ex = node["exercises"][idx] if isinstance(node, dict) else {}
@@ -543,6 +809,9 @@ class ValidatedPlan:
     workouts: list[PlanWorkout] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Library additions, already in the session (see stage_additions).
+    new_equipment: list[Equipment] = field(default_factory=list)
+    new_exercises: list[Exercise] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -559,14 +828,101 @@ def _clean(text: str | None) -> str | None:
     return text or None
 
 
-def validate_document(db: Session, doc: PlanDocument) -> ValidatedPlan:
+_NEW_REF = re.compile(r"^NEW\d+$")
+
+
+def _equipment_key(name: str) -> str:
+    return re.sub(r"\s+", " ", name.strip().lower())
+
+
+def _stage_additions(db: Session, doc: PlanDocument, plan: ValidatedPlan) -> None:
+    """Add the document's new equipment and exercises to the session and point its workouts at them.
+
+    They are flushed, not committed: the caller commits them with the plan (apply_plan) or rolls
+    back to discard them (preview). Equipment and exercises that already exist by name are reused,
+    so the same document can be applied for a second profile."""
+    equipment = {_equipment_key(e.name): e for e in db.scalars(select(Equipment))}
+    for item in doc.new_equipment:
+        name = item.name.strip()
+        existing = equipment.get(_equipment_key(name))
+        if existing is not None:
+            plan.warnings.append(f"{existing.name} is already in the gym's equipment, so it isn't added again.")
+            continue
+        kind = re.sub(r"[\s-]+", "_", item.equipment_type.strip().lower())
+        if kind not in EQUIPMENT_TYPES:
+            plan.warnings.append(f"New equipment '{name}': unknown type '{item.equipment_type}'; saved as 'other'.")
+            kind = "other"
+        notes = _clean(item.notes)
+        if item.attaches_to and item.attaches_to.strip():
+            parent = equipment.get(_equipment_key(item.attaches_to))
+            notes = f"Attachment for {parent.name if parent else item.attaches_to.strip()}." + (f" {notes}" if notes else "")
+        eq = Equipment(slug=unique_slug(db, name), name=name, equipment_type=kind,
+                       available_weights=sorted(set(item.available_weights or [])) or None,
+                       weight_increment=item.weight_increment, notes=notes)
+        db.add(eq)
+        db.flush()
+        equipment[_equipment_key(name)] = eq
+        plan.new_equipment.append(eq)
+
+    library = {e.name.strip().lower(): e for e in db.scalars(select(Exercise))}
+    refs: dict[str, str] = {}
+    for item in doc.new_exercises:
+        ref = item.id.strip().upper()
+        name = item.name.strip()
+        label = f"New exercise '{name}'"
+        if ref in refs:
+            plan.errors.append(f"{label}: the id {ref} is used by two new exercises; give each its own (NEW1, NEW2...).")
+            continue
+        if not _NEW_REF.match(ref):
+            plan.errors.append(f"{label}: use a temporary id like NEW1 (not {ref}); the app assigns the real one.")
+            continue
+        existing = library.get(name.lower())
+        if existing is not None:
+            plan.warnings.append(f"{label} is already in the library as {existing.id}; using that one.")
+            refs[ref] = existing.id
+            continue
+        eq = None
+        if item.equipment and item.equipment.strip():
+            eq = equipment.get(_equipment_key(item.equipment))
+            if eq is None:
+                plan.errors.append(f"{label}: there is no equipment named '{item.equipment}' (use a name from the "
+                                   "gym's equipment or from new_equipment).")
+                continue
+        load_type = LoadType.none if item.tracking_type == TrackingType.cardio else item.load_type
+        exercise = Exercise(
+            id=next_custom_id(db), name=name, is_custom=True,
+            primary_muscle_group=_clean(item.primary_muscle_group),
+            secondary_muscles=[m.strip() for m in item.secondary_muscles if m.strip()],
+            equipment=eq, equipment_detail=_clean(item.equipment_detail) or (eq.name if eq else None),
+            attachment=_clean(item.attachment), tracking_type=item.tracking_type.value,
+            load_type=load_type.value, pulley_ratio=item.pulley_ratio, unilateral=item.unilateral,
+            notes=_clean(item.notes),
+        )
+        db.add(exercise)
+        db.flush()
+        library[name.lower()] = exercise
+        refs[ref] = exercise.id
+        plan.new_exercises.append(exercise)
+
+    for w in doc.workouts:
+        for e in w.exercises:
+            e.exercise_id = refs.get(e.exercise_id.strip().upper(), e.exercise_id)
+
+
+def validate_document(db: Session, doc: PlanDocument, *, allow_empty: bool = False) -> ValidatedPlan:
+    """Check `doc` against the library. Its new equipment and exercises are added to the session
+    first (see _stage_additions), so roll back unless the plan is applied.
+
+    `allow_empty` accepts a document without workouts (only for a profile that has no plan)."""
     used_weeks = sorted({n for w in doc.workouts for n in (w.weeks or [])})
     plan_weeks = doc.plan_weeks or max(used_weeks, default=1)
     plan = ValidatedPlan(summary=_clean(doc.summary), plan_weeks=plan_weeks)
     if doc.format and doc.format not in _KNOWN_FORMATS:
         plan.warnings.append(f"Unexpected format '{doc.format}'; reading it as {FORMAT}")
+    _stage_additions(db, doc, plan)
     if not doc.workouts:
-        plan.errors.append("The plan has no workouts; applying it would delete the whole plan.")
+        if not allow_empty:
+            plan.errors.append("The plan has no workouts; applying it would delete the whole plan.")
         return plan
     beyond = [n for n in used_weeks if n > plan_weeks]
     if beyond:
@@ -616,7 +972,10 @@ def validate_document(db: Session, doc: PlanDocument) -> ValidatedPlan:
             where = f"{label} exercise #{n} ({e.exercise_name or ex_id})"
             exercise = library.get(ex_id)
             if exercise is None:
-                plan.errors.append(f"{where}: {ex_id} isn't in the exercise library.")
+                if _NEW_REF.match(ex_id):
+                    plan.errors.append(f"{where}: {ex_id} isn't one of the new_exercises (or couldn't be added).")
+                else:
+                    plan.errors.append(f"{where}: {ex_id} isn't in the exercise library.")
                 continue
             if not exercise.enabled:
                 plan.errors.append(f"{where}: {exercise.name} is marked unavailable in the library.")
@@ -711,6 +1070,30 @@ def plan_to_document(plan: ValidatedPlan) -> dict:
             for w in plan.workouts
         ],
     }
+
+
+def describe_additions(plan: ValidatedPlan) -> tuple[list[dict], list[dict]]:
+    """The new equipment and exercises in `plan`, for the preview."""
+    equipment = []
+    for eq in plan.new_equipment:
+        details = [eq.equipment_type.replace("_", " ")]
+        if eq.available_weights:
+            details.append(", ".join(_fmt(w) for w in eq.available_weights) + " lb")
+        elif eq.weight_increment:
+            details.append(f"{_fmt(eq.weight_increment)} lb steps")
+        equipment.append({"name": eq.name, "details": " · ".join(details), "notes": eq.notes})
+    used_in: dict[str, list[str]] = defaultdict(list)
+    for w in plan.workouts:
+        for item in w.items:
+            if w.name not in used_in[item.exercise.id]:
+                used_in[item.exercise.id].append(w.name)
+    exercises = [
+        {"name": ex.name,
+         "details": " · ".join(filter(None, [ex.primary_muscle_group, ex.equipment_detail])),
+         "used_in": used_in.get(ex.id, [])}
+        for ex in plan.new_exercises
+    ]
+    return equipment, exercises
 
 
 def _targets(text: str) -> tuple | None:
@@ -887,10 +1270,10 @@ def latest_revision(db: Session, profile_id: int) -> PlanRevision | None:
 
 def undo_revision(db: Session, revision: PlanRevision) -> PlanRevision:
     """Put back the plan from before `revision` (which must be the latest). Raises DocumentError."""
-    plan = validate_document(db, PlanDocument.model_validate(revision.previous_plan))
-    if not revision.previous_plan["workouts"]:
-        # Undoing the very first plan: an empty plan is legitimate here.
-        plan.errors = [e for e in plan.errors if "no workouts" not in e]
+    # Undoing the very first plan: an empty plan is legitimate here. Equipment and exercises the
+    # change added stay in the library.
+    plan = validate_document(db, PlanDocument.model_validate(revision.previous_plan),
+                             allow_empty=not revision.previous_plan["workouts"])
     if not plan.ok:
         raise DocumentError(plan.errors)
     plan.summary = f"Undid: {revision.summary}" if revision.summary else "Undid the previous change"

@@ -19,7 +19,21 @@ const preview = (name: string, planWeeks = 1): PlanPreview => ({
   errors: [],
   warnings: [],
   workouts: [{ name, day: "Monday", previous_day: null, weeks: null, weeks_text: "Every week", status: "added", notes: [], exercises: [] }],
+  new_equipment: [],
+  new_exercises: [],
 });
+
+function renderPage(kind?: "plan" | "equipment") {
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter>
+        <ProfileGate>
+          <PlanAssistantPage kind={kind} />
+        </ProfileGate>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
 
 describe("Change with AI: applying an answer", () => {
   beforeEach(() => {
@@ -66,5 +80,30 @@ describe("Change with AI: applying an answer", () => {
     await userEvent.click(await screen.findByRole("button", { name: /apply to trey's plan/i }));
     expect(previewPlan).toHaveBeenLastCalledWith("plan B");
     expect(applyPlan).toHaveBeenCalledWith("plan B", false);
+  });
+
+  it("builds an equipment prompt and shows what an answer adds to the gym", async () => {
+    const assistantPrompt = vi.spyOn(api, "assistantPrompt").mockResolvedValue({ prompt: "the prompt" });
+    vi.spyOn(api, "previewPlan").mockResolvedValue({
+      ...preview("Upper A"),
+      workouts: [],
+      new_equipment: [{ name: "Tricep rope", details: "attachment", notes: "Attachment for Goimu WM1." }],
+      new_exercises: [{ name: "Cable rope tricep pushdown", details: "Triceps", used_in: [] }],
+    });
+    const applyPlan = vi.spyOn(api, "applyPlan").mockResolvedValue({ id: 1 } as PlanRevision);
+    renderPage("equipment");
+
+    await userEvent.type(await screen.findByRole("textbox", { name: /what did you get/i }), "A tricep rope");
+    await userEvent.click(screen.getByRole("button", { name: /create prompt/i }));
+    expect(assistantPrompt).toHaveBeenCalledWith("A tricep rope", "equipment");
+
+    fireEvent.change(screen.getByRole("textbox", { name: /the ai's answer/i }), { target: { value: "answer" } });
+    await userEvent.click(screen.getByRole("button", { name: /check answer/i }));
+    expect(await screen.findByText("Tricep rope")).toBeInTheDocument();
+    expect(screen.getByText("Cable rope tricep pushdown")).toBeInTheDocument();
+    expect(screen.getByText("Not in a workout yet")).toBeInTheDocument();
+    // Nothing in the plan changes, but the additions can still be applied.
+    await userEvent.click(screen.getByRole("button", { name: /add to the gym/i }));
+    expect(applyPlan).toHaveBeenCalledWith("answer", false);
   });
 });

@@ -20,6 +20,7 @@ from app.models import (
 )
 from app.serializers import exercise_out, exercise_volume
 from app.services.importer import IMAGE_DIR, ImportReport, store_image
+from app.services.library import next_custom_id
 
 router = APIRouter(prefix="/api/exercises", tags=["exercises"])
 
@@ -92,12 +93,6 @@ def get_exercise(exercise_id: str, db: DB, profile: CurrentProfile) -> schemas.E
     return exercise_out(exercise, _schedule_map(db, profile).get(exercise.id))
 
 
-def _next_custom_id(db: Session) -> str:
-    ids = db.scalars(select(Exercise.id).where(Exercise.id.like("CX%"))).all()
-    numbers = [int(i[2:]) for i in ids if i[2:].isdigit()]
-    return f"CX{(max(numbers, default=0) + 1):04d}"
-
-
 def _check_equipment(db: Session, equipment_id: int | None) -> None:
     if equipment_id is not None and db.get(Equipment, equipment_id) is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Equipment {equipment_id} not found")
@@ -109,7 +104,7 @@ def create_exercise(body: schemas.ExerciseCreate, db: DB) -> schemas.ExerciseOut
     duplicate = db.scalar(select(Exercise).where(func.lower(Exercise.name) == body.name.strip().lower()))
     if duplicate is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, f"An exercise named '{duplicate.name}' already exists ({duplicate.id})")
-    exercise = Exercise(id=_next_custom_id(db), is_custom=True, **body.model_dump())
+    exercise = Exercise(id=next_custom_id(db), is_custom=True, **body.model_dump())
     exercise.name = exercise.name.strip()
     db.add(exercise)
     db.commit()

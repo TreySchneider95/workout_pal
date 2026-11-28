@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { CalendarCheck, CalendarPlus, ChevronRight, Coffee, Images, Plus, Sparkles } from "lucide-react";
+import { CalendarCheck, CalendarPlus, ChevronRight, Coffee, Dumbbell, Images, Plus, Sparkles } from "lucide-react";
 import * as React from "react";
 import { Link, useNavigate } from "react-router";
 import { toast } from "sonner";
@@ -275,6 +275,11 @@ export default function SchedulePage() {
                   <Link to="/schedule/pictures">
                     <Images /> Exercise pictures
                     {missingPictures > 0 && <Badge variant="warning">{missingPictures} missing</Badge>}
+                  </Link>
+                </Button>
+                <Button asChild size="sm" variant="ghost">
+                  <Link to="/schedule/equipment">
+                    <Dumbbell /> New equipment
                   </Link>
                 </Button>
                 {multiWeek && !isCurrent && (

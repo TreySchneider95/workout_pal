@@ -8,6 +8,7 @@ import type {
   ExerciseInput,
   ExerciseProgress,
   ExerciseSet,
+  AssistantKind,
   AssistantStatus,
   HistoryPage,
   PlanPreview,
@@ -75,10 +76,10 @@ export const api = {
     request<Profile>(`/api/profiles/${id}`, { method: "PATCH", body: json(body) }),
 
   assistantStatus: () => request<AssistantStatus>("/api/plan-assistant/status"),
-  assistantPrompt: (text: string) =>
-    request<{ prompt: string }>(`/api/plan-assistant/prompt?date=${localDate()}`, { method: "POST", body: json({ request: text }) }),
-  emailAssistantPrompt: (text: string) =>
-    request<{ sent_to: string }>(`/api/plan-assistant/email?date=${localDate()}`, { method: "POST", body: json({ request: text }) }),
+  assistantPrompt: (text: string, kind: AssistantKind = "plan") =>
+    request<{ prompt: string }>(`/api/plan-assistant/prompt?date=${localDate()}`, { method: "POST", body: json({ request: text, kind }) }),
+  emailAssistantPrompt: (text: string, kind: AssistantKind = "plan") =>
+    request<{ sent_to: string }>(`/api/plan-assistant/email?date=${localDate()}`, { method: "POST", body: json({ request: text, kind }) }),
   previewPlan: (document: string) =>
     request<PlanPreview>("/api/plan-assistant/preview", { method: "POST", body: json({ document }) }),
   applyPlan: (document: string, restart = false) =>

@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { ExternalLink } from "lucide-react";
+import { ExternalLink, Sparkles } from "lucide-react";
 import * as React from "react";
+import { Link } from "react-router";
 import { toast } from "sonner";
 
 import { PageHeader } from "@/components/AppShell";
@@ -84,8 +85,13 @@ function parseWeights(text: string): number[] | null {
   return [...new Set(values)].sort((a, b) => a - b);
 }
 
+/** Equipment that has no weight of its own to set up here. */
+const NO_WEIGHT_TYPES = new Set(["cardio", "attachment", "bench", "rack", "band"]);
+/** Equipment that comes in fixed weights (a list) rather than steps. */
+const LIST_TYPES = new Set(["dumbbell", "kettlebell"]);
+
 function EquipmentRow({ equipment }: { equipment: Equipment }) {
-  const usesList = equipment.equipment_type === "dumbbell";
+  const usesList = LIST_TYPES.has(equipment.equipment_type) || !!equipment.available_weights?.length;
   const [weights, setWeights] = React.useState((equipment.available_weights ?? []).join(", "));
   const [increment, setIncrement] = React.useState(equipment.weight_increment?.toString() ?? "");
   const save = useMutation({
@@ -101,6 +107,14 @@ function EquipmentRow({ equipment }: { equipment: Equipment }) {
     },
   });
   if (equipment.equipment_type === "cardio") return null;
+  if (NO_WEIGHT_TYPES.has(equipment.equipment_type)) {
+    return (
+      <div className="py-4">
+        <div className="font-medium">{equipment.name}</div>
+        {equipment.notes && <div className="text-sm text-muted-foreground">{equipment.notes}</div>}
+      </div>
+    );
+  }
   const invalid = usesList ? parseWeights(weights) === null : increment !== "" && !(Number(increment) > 0);
 
   return (
@@ -128,7 +142,11 @@ function EquipmentRow({ equipment }: { equipment: Equipment }) {
         </Button>
       </div>
       <p className="text-xs text-subtle">
-        {usesList ? "Dumbbell weights you own (lb per dumbbell). Suggestions only use these." : "Smallest weight jump you can add (lb)."}
+        {usesList
+          ? equipment.equipment_type === "dumbbell"
+            ? "Dumbbell weights you own (lb per dumbbell). Suggestions only use these."
+            : "Weights you own (lb). Suggestions only use these."
+          : "Smallest weight jump you can add (lb)."}
       </p>
     </div>
   );
@@ -233,6 +251,13 @@ export default function SettingsPage() {
         </CardHeader>
         <CardContent className="divide-y divide-border pt-0">
           {equipment.data?.map((eq) => <EquipmentRow key={`${eq.id}-${eq.available_weights?.join()}-${eq.weight_increment}`} equipment={eq} />)}
+          <div className="pt-4">
+            <Button asChild variant="secondary" size="sm">
+              <Link to="/schedule/equipment">
+                <Sparkles /> Got something new? Add it with AI
+              </Link>
+            </Button>
+          </div>
         </CardContent>
       </Card>
 

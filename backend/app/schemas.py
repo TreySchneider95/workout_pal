@@ -1,5 +1,5 @@
 from datetime import date, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -528,6 +528,8 @@ class AssistantStatus(BaseModel):
 
 class PromptRequest(BaseModel):
     request: str = Field(min_length=3, max_length=4000)
+    # "plan": change the plan; "equipment": `request` describes new equipment to put to use.
+    kind: Literal["plan", "equipment"] = "plan"
 
 
 class PromptOut(BaseModel):
@@ -568,6 +570,18 @@ class PlanDiffWorkout(BaseModel):
     exercises: list[PlanDiffExercise]
 
 
+class NewEquipmentPreview(BaseModel):
+    name: str
+    details: str
+    notes: str | None
+
+
+class NewExercisePreview(BaseModel):
+    name: str
+    details: str
+    used_in: list[str]  # workouts in the new plan that use it
+
+
 class PlanPreview(BaseModel):
     ok: bool
     summary: str | None
@@ -576,6 +590,8 @@ class PlanPreview(BaseModel):
     errors: list[str]
     warnings: list[str]
     workouts: list[PlanDiffWorkout]
+    new_equipment: list[NewEquipmentPreview] = []
+    new_exercises: list[NewExercisePreview] = []
 
 
 class ImagePromptItem(BaseModel):
