@@ -18,6 +18,8 @@ import type { AssistantKind, ChangeStatus, PlanDiffWorkout, PlanPreview, PlanRev
 import { cn } from "@/lib/utils";
 
 interface ModeCopy {
+  back: { to: string; label: string };
+  eyebrow: (name: string) => string;
   title: string;
   intro: (name: string) => string;
   stepTitle: string;
@@ -30,6 +32,8 @@ interface ModeCopy {
 
 const MODES: Record<AssistantKind, ModeCopy> = {
   plan: {
+    back: { to: "/schedule", label: "Plan" },
+    eyebrow: (name) => `${name}'s plan`,
     title: "Change with AI",
     intro: () => "Describe what you want, give the prompt to any AI chat, then paste its answer back here.",
     stepTitle: "Describe what you want changed",
@@ -46,9 +50,11 @@ const MODES: Record<AssistantKind, ModeCopy> = {
       "I'm hitting the top of my rep ranges. Make it harder",
       "Move Friday's workout to Sunday",
     ],
-    other: { to: "/schedule/equipment", label: "Got new equipment?" },
+    other: { to: "/exercises/new-equipment", label: "Got new equipment?" },
   },
   equipment: {
+    back: { to: "/exercises", label: "Exercises" },
+    eyebrow: () => "Exercises",
     title: "New equipment",
     intro: (name) =>
       `Tell the AI what you got. It adds it to the gym with the exercises it makes possible, and reworks ${name}'s workouts to make good use of it: not just new exercises, but better versions of ones you already do. Then paste its answer back here.`,
@@ -538,11 +544,11 @@ export default function PlanAssistantPage({ kind = "plan" }: { kind?: AssistantK
     <div className="space-y-4">
       <header className="pb-1 pt-4 lg:pt-10">
         <Button asChild variant="ghost" size="sm" className="-ml-3 text-muted-foreground">
-          <Link to="/schedule">
-            <ChevronLeft /> Plan
+          <Link to={copyFor.back.to}>
+            <ChevronLeft /> {copyFor.back.label}
           </Link>
         </Button>
-        <p className="mt-1 text-sm font-medium text-muted-foreground">{profile.name}'s plan</p>
+        <p className="mt-1 text-sm font-medium text-muted-foreground">{copyFor.eyebrow(profile.name)}</p>
         <h1 className="flex items-center gap-2 text-[28px] font-bold leading-tight tracking-tight lg:text-3xl">
           {kind === "equipment" && <Dumbbell className="size-7 text-primary" />}
           {copyFor.title}

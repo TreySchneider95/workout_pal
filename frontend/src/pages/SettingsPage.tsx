@@ -253,7 +253,7 @@ export default function SettingsPage() {
           {equipment.data?.map((eq) => <EquipmentRow key={`${eq.id}-${eq.available_weights?.join()}-${eq.weight_increment}`} equipment={eq} />)}
           <div className="pt-4">
             <Button asChild variant="secondary" size="sm">
-              <Link to="/schedule/equipment">
+              <Link to="/exercises/new-equipment">
                 <Sparkles /> Got something new? Add it with AI
               </Link>
             </Button>

@@ -52,10 +52,10 @@ function ProfileApp() {
           <Route path="workout/:sessionId" element={<WorkoutPage />} />
           <Route path="schedule" element={<SchedulePage />} />
           <Route path="schedule/assistant" element={<PlanAssistantPage key="plan" />} />
-          <Route path="schedule/equipment" element={<PlanAssistantPage key="equipment" kind="equipment" />} />
           <Route path="schedule/pictures" element={<ExercisePicturesPage />} />
           <Route path="schedule/:templateId" element={<TemplateEditorPage />} />
           <Route path="exercises" element={<ExercisesPage />} />
+          <Route path="exercises/new-equipment" element={<PlanAssistantPage key="equipment" kind="equipment" />} />
           <Route
             path="exercises/:exerciseId"
             element={

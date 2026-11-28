@@ -167,5 +167,5 @@ def test_email_uses_equipment_wording(client: TestClient, monkeypatch: pytest.Mo
     [(to, subject, body, attachments)] = sent
     assert subject == "Your Workout Pal equipment prompt"
     assert "putting your new equipment to use" in body
-    assert "http://raspberrypi.local:8080/schedule/equipment" in body
+    assert "http://raspberrypi.local:8080/exercises/new-equipment" in body
     assert "Go through EVERY workout" in attachments[0][1]

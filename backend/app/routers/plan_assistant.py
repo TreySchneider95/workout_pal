@@ -47,8 +47,9 @@ def _build_prompt(db: DB, profile: Profile, body: schemas.PromptRequest, on_date
 
 def _email_body(profile: Profile, body: schemas.PromptRequest) -> str:
     app_url = get_settings().app_url
-    page, menu = (("equipment", "New equipment") if body.kind == "equipment" else ("assistant", "Change with AI"))
-    back = f"{app_url.rstrip('/')}/schedule/{page}" if app_url else f"Workout Pal → Plan → {menu}"
+    page, menu = (("exercises/new-equipment", "Exercises → New equipment") if body.kind == "equipment"
+                  else ("schedule/assistant", "Plan → Change with AI"))
+    back = f"{app_url.rstrip('/')}/{page}" if app_url else f"Workout Pal → {menu}"
     about = ("putting your new equipment to use. You described it as"
              if body.kind == "equipment" else "changing your workout plan. You asked for")
     return f"""Hi {profile.name},

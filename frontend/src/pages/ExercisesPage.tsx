@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { ChevronRight, Dumbbell, Plus, Search } from "lucide-react";
+import { ChevronRight, Dumbbell, Plus, Search, Sparkles } from "lucide-react";
 import * as React from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 
@@ -55,9 +55,16 @@ export default function ExercisesPage() {
         title="Exercises"
         subtitle={`${all.filter((e) => e.enabled).length} in your library`}
         action={
-          <Button size="sm" onClick={() => setCreateOpen(true)}>
-            <Plus /> Custom
-          </Button>
+          <>
+            <Button asChild size="sm" variant="secondary">
+              <Link to="/exercises/new-equipment">
+                <Sparkles /> New equipment
+              </Link>
+            </Button>
+            <Button size="sm" onClick={() => setCreateOpen(true)}>
+              <Plus /> Custom
+            </Button>
+          </>
         }
       />
       <div className="space-y-3">
