@@ -6,6 +6,7 @@ import { AppShell } from "@/components/AppShell";
 import { ProfileGate } from "@/hooks/profile";
 import { RestTimerProvider } from "@/hooks/restTimer";
 import { api } from "@/lib/api";
+import EquipmentPage from "@/pages/EquipmentPage";
 import ExercisePicturesPage from "@/pages/ExercisePicturesPage";
 import ExercisesPage from "@/pages/ExercisesPage";
 import HistoryPage from "@/pages/HistoryPage";
@@ -55,7 +56,8 @@ function ProfileApp() {
           <Route path="schedule/pictures" element={<ExercisePicturesPage />} />
           <Route path="schedule/:templateId" element={<TemplateEditorPage />} />
           <Route path="exercises" element={<ExercisesPage />} />
-          <Route path="exercises/new-equipment" element={<PlanAssistantPage key="equipment" kind="equipment" />} />
+          <Route path="equipment" element={<EquipmentPage />} />
+          <Route path="equipment/new" element={<PlanAssistantPage key="equipment" kind="equipment" />} />
           <Route
             path="exercises/:exerciseId"
             element={

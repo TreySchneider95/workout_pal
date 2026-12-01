@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Check, ChevronLeft, ChevronRight, Copy, Download, Dumbbell, FileUp, Mail, Sparkles, Undo2 } from "lucide-react";
+import { AlertTriangle, Check, ChevronLeft, ChevronRight, Copy, Download, FileUp, Mail, Sparkles, Undo2, Wrench } from "lucide-react";
 import * as React from "react";
 import { Link } from "react-router";
 import { toast } from "sonner";
@@ -50,11 +50,11 @@ const MODES: Record<AssistantKind, ModeCopy> = {
       "I'm hitting the top of my rep ranges. Make it harder",
       "Move Friday's workout to Sunday",
     ],
-    other: { to: "/exercises/new-equipment", label: "Got new equipment?" },
+    other: { to: "/equipment/new", label: "Got new equipment?" },
   },
   equipment: {
-    back: { to: "/exercises", label: "Exercises" },
-    eyebrow: () => "Exercises",
+    back: { to: "/equipment", label: "Equipment" },
+    eyebrow: () => "Your gym",
     title: "New equipment",
     intro: (name) =>
       `Tell the AI what you got. It adds it to the gym with the exercises it makes possible, and reworks ${name}'s workouts to make good use of it: not just new exercises, but better versions of ones you already do. Then paste its answer back here.`,
@@ -550,7 +550,7 @@ export default function PlanAssistantPage({ kind = "plan" }: { kind?: AssistantK
         </Button>
         <p className="mt-1 text-sm font-medium text-muted-foreground">{copyFor.eyebrow(profile.name)}</p>
         <h1 className="flex items-center gap-2 text-[28px] font-bold leading-tight tracking-tight lg:text-3xl">
-          {kind === "equipment" && <Dumbbell className="size-7 text-primary" />}
+          {kind === "equipment" && <Wrench className="size-7 text-primary" />}
           {copyFor.title}
         </h1>
         <p className="mt-1 max-w-2xl text-sm text-muted-foreground">{copyFor.intro(profile.name)}</p>

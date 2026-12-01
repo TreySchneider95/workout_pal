@@ -1,4 +1,4 @@
-import { BarChart3, CalendarDays, Dumbbell, History, House, Settings } from "lucide-react";
+import { BarChart3, CalendarDays, Dumbbell, History, House, Settings, Wrench } from "lucide-react";
 import { NavLink, Outlet, useLocation } from "react-router";
 
 import { ProfileSwitcher } from "@/components/ProfileSwitcher";
@@ -9,6 +9,7 @@ const NAV = [
   { to: "/", label: "Today", icon: House, end: true },
   { to: "/schedule", label: "Plan", icon: CalendarDays },
   { to: "/exercises", label: "Exercises", icon: Dumbbell },
+  { to: "/equipment", label: "Equipment", icon: Wrench },
   { to: "/history", label: "History", icon: History },
   { to: "/stats", label: "Stats", icon: BarChart3 },
 ];
@@ -75,7 +76,7 @@ export function AppShell() {
 
       {/* Phone bottom navigation */}
       <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-background/90 pb-safe backdrop-blur-lg lg:hidden">
-        <div className="mx-auto grid max-w-lg grid-cols-5">
+        <div className="mx-auto grid max-w-lg grid-cols-6">
           {NAV.map(({ to, label, icon: Icon, end }) => (
             <NavLink
               key={to}
